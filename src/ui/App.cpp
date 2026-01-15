@@ -229,6 +229,8 @@ App::App() {
     m_foodCountStep.value = std::max(0, m_sim.GetConfig().foodCount);
     m_foodEnergyStep.label = "Food energy"; m_foodEnergyStep.min = 1; m_foodEnergyStep.max = 1000;
     m_foodEnergyStep.value = std::max(1, m_sim.GetConfig().foodEnergy);
+    m_foodEditMode.label = "Food edit mode";
+    m_foodEditMode.value = false;
 
     m_genSel.label = "Generator";
     RefreshGeneratorSelector();
@@ -278,24 +280,60 @@ App::App() {
     m_speed.min = 1;
     m_speed.max = 25;
     m_speed.value = m_sim.TicksPerFrame();
+    if (m_sim.IsEnergyMode()) {
+        m_foodBaseline = m_sim.GetWorldState().FoodCells();
+        m_foodBaselineSet = true;
+    } else {
+        m_foodBaselineSet = false;
+    }
 
     // Wiring
     m_btnGenerate.onClick = [&] {
         SyncSimToUI();
         m_sim.GenerateMaze();
         m_sim.ResetAgent();
+        if (m_sim.IsEnergyMode()) {
+            if (!m_presetFood.empty()) {
+                m_sim.ApplyFoodCells(m_presetFood);
+            }
+            m_foodBaseline = m_sim.GetWorldState().FoodCells();
+            m_foodBaselineSet = true;
+            m_foodCountStep.value = std::min(m_foodCountStep.max, m_sim.GetWorldState().FoodCount());
+        } else {
+            m_foodBaseline.clear();
+            m_foodBaselineSet = false;
+        }
     };
     m_btnStart.onClick = [&] {
+        if (auto* ag = m_sim.ActiveAgent()) {
+            if (ag->Position() == m_sim.GetExit() && ag->Status() != ml::AgentStatus::Running) return;
+        }
         if (m_sim.IsRunning()) {
             m_sim.PauseToggle();
             return;
         }
         SyncSimToUI();
-        m_sim.ResetAgent();
+        m_sim.ResetAgent(false);
         m_sim.Start();
     };
-    m_btnStep.onClick = [&] { m_sim.StepOnce(); };
-    m_btnReset.onClick = [&] { m_sim.StopReset(); };
+    m_btnStep.onClick = [&] {
+        if (auto* ag = m_sim.ActiveAgent()) {
+            if (ag->Position() == m_sim.GetExit() && ag->Status() != ml::AgentStatus::Running) return;
+        }
+        m_sim.StepOnce();
+    };
+    m_btnReset.onClick = [&] {
+        m_sim.StopReset();
+        if (m_sim.IsEnergyMode()) {
+            if (m_foodBaselineSet) {
+                m_sim.ApplyFoodCells(m_foodBaseline);
+            } else {
+                m_foodBaseline = m_sim.GetWorldState().FoodCells();
+                m_foodBaselineSet = true;
+            }
+            m_foodCountStep.value = std::min(m_foodCountStep.max, m_sim.GetWorldState().FoodCount());
+        }
+    };
 
     m_btnSaveCsv.onClick = [&] {
         if (m_sim.SaveSnapshotToLeaderboard()) {
@@ -326,9 +364,23 @@ App::App() {
             m_toast = "No preset selected";
         } else {
             auto cfg = m_sim.GetConfig();
-            if (LoadPresetFromPath(path, cfg)) {
+            std::vector<ml::FoodCell> presetFood;
+            if (LoadPresetFromPath(path, cfg, presetFood)) {
                 m_sim.GetConfig() = cfg;
                 SyncUIToSim();
+                m_presetFood = std::move(presetFood);
+                if (cfg.energyMode) {
+                    if (!m_presetFood.empty()) {
+                        m_sim.ApplyFoodCells(m_presetFood);
+                    }
+                    m_foodBaseline = m_sim.GetWorldState().FoodCells();
+                    m_foodBaselineSet = true;
+                    m_foodCountStep.value = std::min(m_foodCountStep.max, m_sim.GetWorldState().FoodCount());
+                } else {
+                    m_presetFood.clear();
+                    m_foodBaseline.clear();
+                    m_foodBaselineSet = false;
+                }
                 m_toast = "Preset loaded";
             } else {
                 m_toast = "Preset load failed";
@@ -549,6 +601,8 @@ void App::LayoutUIForTarget(const sf::Vector2u& targetSize, bool detached) {
         nextLine();
         m_foodEnergyStep.rect = row(full);
         nextLine();
+        m_foodEditMode.rect = row(full);
+        nextLine();
 
         // Generator/Visibility/Agent
         m_genSel.rect = row(full);
@@ -685,6 +739,9 @@ void App::SyncSimToUI() {
     cfg.energyStart = m_energyStartStep.value;
     cfg.foodCount = m_foodCountStep.value;
     cfg.foodEnergy = m_foodEnergyStep.value;
+    if (!cfg.energyMode) {
+        m_foodEditMode.value = false;
+    }
     if (!m_genIds.empty() && m_genSel.selected >= 0 && m_genSel.selected < (int)m_genIds.size()) {
         cfg.generatorIndex = m_genIds[(size_t)m_genSel.selected];
     }
@@ -712,6 +769,9 @@ void App::SyncUIToSim() {
     m_energyStartStep.value = std::max(1, cfg.energyStart);
     m_foodCountStep.value = std::max(0, cfg.foodCount);
     m_foodEnergyStep.value = std::max(1, cfg.foodEnergy);
+    if (!cfg.energyMode) {
+        m_foodEditMode.value = false;
+    }
     RefreshGeneratorSelector();
     m_visSel.selected = (cfg.visibility == ml::VisibilityMode::Full) ? 0 : 1;
     if (cfg.energyMode) m_visSel.selected = 0;
@@ -851,8 +911,27 @@ bool App::SavePresetToPath(const std::string& path, const SimConfig& cfg) const 
     out << "radius=" << cfg.radius << "\n";
     out << "energy_mode=" << (cfg.energyMode ? 1 : 0) << "\n";
     out << "energy_start=" << cfg.energyStart << "\n";
-    out << "food_count=" << cfg.foodCount << "\n";
+    int foodCount = cfg.foodCount;
+    std::vector<ml::FoodCell> foodCells;
+    if (cfg.energyMode) {
+        if (m_foodBaselineSet) {
+            foodCells = m_foodBaseline;
+        } else {
+            foodCells = m_sim.GetWorldState().FoodCells();
+        }
+        foodCount = static_cast<int>(foodCells.size());
+    }
+
+    out << "food_count=" << foodCount << "\n";
     out << "food_energy=" << cfg.foodEnergy << "\n";
+    if (cfg.energyMode && !foodCells.empty()) {
+        std::ostringstream cells;
+        for (size_t i = 0; i < foodCells.size(); ++i) {
+            if (i > 0) cells << ";";
+            cells << foodCells[i].pos.x << "," << foodCells[i].pos.y << "," << foodCells[i].value;
+        }
+        out << "food_cells=" << cells.str() << "\n";
+    }
     return true;
 }
 
@@ -864,10 +943,40 @@ static bool ParseIntValue(const std::string& s, int& out) {
     return true;
 }
 
-bool App::LoadPresetFromPath(const std::string& path, SimConfig& cfg) const {
+static bool ParseFoodCellToken(const std::string& s, ml::FoodCell& out) {
+    std::string token = TrimCopy(s);
+    if (token.empty()) return false;
+    size_t a = token.find(',');
+    if (a == std::string::npos) return false;
+    size_t b = token.find(',', a + 1);
+    if (b == std::string::npos) return false;
+    int x = 0, y = 0, v = 0;
+    if (!ParseIntValue(token.substr(0, a), x)) return false;
+    if (!ParseIntValue(token.substr(a + 1, b - a - 1), y)) return false;
+    if (!ParseIntValue(token.substr(b + 1), v)) return false;
+    out = {{x, y}, v};
+    return true;
+}
+
+static void ParseFoodCells(const std::string& s, std::vector<ml::FoodCell>& out) {
+    out.clear();
+    std::string token;
+    std::stringstream ss(s);
+    while (std::getline(ss, token, ';')) {
+        ml::FoodCell cell{};
+        if (ParseFoodCellToken(token, cell)) {
+            out.push_back(cell);
+        }
+    }
+}
+
+bool App::LoadPresetFromPath(const std::string& path,
+                             SimConfig& cfg,
+                             std::vector<ml::FoodCell>& outFood) const {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
 
+    outFood.clear();
     std::string line;
     while (std::getline(in, line)) {
         line = TrimCopy(line);
@@ -896,6 +1005,15 @@ bool App::LoadPresetFromPath(const std::string& path, SimConfig& cfg) const {
         else if (key == "energy_start" && ParseIntValue(value, iv)) cfg.energyStart = std::clamp(iv, 1, 10000);
         else if (key == "food_count" && ParseIntValue(value, iv)) cfg.foodCount = std::clamp(iv, 0, 200);
         else if (key == "food_energy" && ParseIntValue(value, iv)) cfg.foodEnergy = std::clamp(iv, 1, 1000);
+        else if (key == "food_cells") ParseFoodCells(value, outFood);
+    }
+
+    if (!outFood.empty()) {
+        const int maxCount = 200;
+        if ((int)outFood.size() > maxCount) {
+            outFood.resize(static_cast<size_t>(maxCount));
+        }
+        cfg.foodCount = static_cast<int>(outFood.size());
     }
 
     if (cfg.circularMode && cfg.generatorIndex == 2) cfg.generatorIndex = 3;
@@ -2005,8 +2123,12 @@ void App::HandlePanelEvent(const sf::Event& e) {
         m_energyStartStep.Handle(e, mouse);
         m_foodCountStep.Handle(e, mouse);
         m_foodEnergyStep.Handle(e, mouse);
+        if (m_energyMode.value) {
+            m_foodEditMode.Handle(e, mouse);
+        }
         if (m_energyMode.value != prevEnergy) {
             if (m_energyMode.value) m_visSel.selected = 0;
+            else m_foodEditMode.value = false;
             RefreshAgentSelector();
         }
         bool prevCircular = m_circularMode.value;
@@ -2087,6 +2209,8 @@ void App::HandleEvent(const sf::Event& e) {
 
     sf::Vector2f mouse = ToF(sf::Mouse::getPosition(m_window));
     bool overPanel = IsMouseOverPanel(mouse, m_window.getSize());
+    bool foodEditActive = m_sim.IsEnergyMode() && m_foodEditMode.value;
+    bool consumedMapClick = false;
 
     // If panel hidden: show small button
     if (!m_panelVisible && !m_panelDetached) {
@@ -2133,8 +2257,32 @@ void App::HandleEvent(const sf::Event& e) {
         }
     }
 
-    // panning with LMB drag (only when not over panel)
     if (!overPanel && e.is<sf::Event::MouseButtonPressed>()) {
+        auto mb = e.getIf<sf::Event::MouseButtonPressed>();
+        if (mb && foodEditActive
+            && (mb->button == sf::Mouse::Button::Left || mb->button == sf::Mouse::Button::Right)) {
+            bool removeOnly = (mb->button == sf::Mouse::Button::Right);
+            if (mb->button == sf::Mouse::Button::Left) {
+                if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift)
+                    || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RShift)) {
+                    removeOnly = true;
+                }
+            }
+            sf::Vector2f world = m_window.mapPixelToCoords({mb->position.x, mb->position.y}, m_view);
+            ml::CellPos cell = m_renderer.WorldToCell(world, m_sim);
+            m_sim.ToggleFoodAt(cell, m_foodEnergyStep.value, removeOnly, m_foodCountStep.max);
+            m_foodCountStep.value = std::min(m_foodCountStep.max, m_sim.GetWorldState().FoodCount());
+            if (m_sim.IsEnergyMode()) {
+                m_foodBaseline = m_sim.GetWorldState().FoodCells();
+                m_foodBaselineSet = true;
+            }
+            m_presetFood.clear();
+            consumedMapClick = true;
+        }
+    }
+
+    // panning with LMB drag (only when not over panel)
+    if (!overPanel && !consumedMapClick && e.is<sf::Event::MouseButtonPressed>()) {
         auto mb = e.getIf<sf::Event::MouseButtonPressed>();
         if (mb && mb->button == sf::Mouse::Button::Left) {
             m_panning = true;
@@ -2161,7 +2309,7 @@ void App::HandleEvent(const sf::Event& e) {
     }
 
     // right click in maze => Manual target (only when not over panel)
-    if (!overPanel && e.is<sf::Event::MouseButtonPressed>()) {
+    if (!overPanel && !consumedMapClick && e.is<sf::Event::MouseButtonPressed>()) {
         auto mb = e.getIf<sf::Event::MouseButtonPressed>();
         if (mb && mb->button == sf::Mouse::Button::Right) {
             sf::Vector2f world = m_window.mapPixelToCoords({mb->position.x, mb->position.y}, m_view);
@@ -2195,6 +2343,9 @@ void App::HandleEvent(const sf::Event& e) {
                 m_weightedMode.Handle(e, mouse);
                 bool prevEnergy = m_energyMode.value;
                 m_energyMode.Handle(e, mouse);
+                if (m_energyMode.value) {
+                    m_foodEditMode.Handle(e, mouse);
+                }
                 bool prevCircular = m_circularMode.value;
                 m_circularMode.Handle(e, mouse);
                 if (m_circularMode.value != prevCircular) {
@@ -2202,6 +2353,7 @@ void App::HandleEvent(const sf::Event& e) {
                 }
                 if (m_energyMode.value != prevEnergy) {
                     if (m_energyMode.value) m_visSel.selected = 0;
+                    else m_foodEditMode.value = false;
                     RefreshAgentSelector();
                 }
 
@@ -2315,6 +2467,7 @@ void App::DrawPanel(sf::RenderTarget& rt, const sf::Vector2u& targetSize, bool d
         m_energyStartStep.Draw(rt, font, m_style);
         m_foodCountStep.Draw(rt, font, m_style);
         m_foodEnergyStep.Draw(rt, font, m_style);
+        m_foodEditMode.Draw(rt, font, m_style);
 
         m_genSel.Draw(rt, font, m_style);
         m_visSel.Draw(rt, font, m_style);
@@ -2342,6 +2495,14 @@ void App::DrawPanel(sf::RenderTarget& rt, const sf::Vector2u& targetSize, bool d
                            "\nreplans: " + std::to_string(ag ? ag->Metrics().replans : 0) +
                            " | duration_ms: " + std::to_string(ag ? ag->Metrics().duration_ms : 0) +
                            "\nenergy: " + energy;
+
+        if (m_sim.IsEnergyMode()) {
+            std::string foodEdit = m_foodEditMode.value ? "ON" : "off";
+            line += "\nFood edit: " + foodEdit;
+            if (m_foodEditMode.value) {
+                line += " (LMB toggle, RMB/Shift+LMB remove)";
+            }
+        }
 
         float textY = m_speed.rect.position.y + m_speed.rect.size.y + 10.f;
         sf::Text t(font, line, 13);

@@ -17,6 +17,10 @@ public:
 
     // UI calls this on right-click in grid coordinates
     void OnRightClick(CellPos target);
+    // Simulation-driven fast travel step (adjacent move).
+    bool StepFastTravel(CellPos next);
+    void ClearPath();
+    void MarkPlanStartExternal();
 
 private:
     const IPartialEnvironment* m_env{nullptr};

@@ -8,6 +8,11 @@
 
 namespace ml {
 
+struct FoodCell {
+    CellPos pos;
+    int value{0};
+};
+
 class WorldState {
 public:
     void Resize(int w, int h);
@@ -22,7 +27,11 @@ public:
     int FoodValue(CellPos p) const noexcept;
     int TakeFood(CellPos p);
     std::vector<CellPos> FoodPositions() const;
+    std::vector<FoodCell> FoodCells() const;
     int FoodCount() const noexcept { return m_foodCount; }
+    bool SetFood(CellPos p, int value);
+    bool RemoveFood(CellPos p);
+    void SetFoodCells(const std::vector<FoodCell>& cells);
 
     void PlaceFoodRandom(int count,
                          int foodEnergy,

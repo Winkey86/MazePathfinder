@@ -138,6 +138,172 @@ static int CountFreeNeighbors(const Maze& maze, const MaskGrid& mask, CellPos p)
     return count;
 }
 
+static bool IsAllowedFastTravelCell(const std::vector<uint8_t>* allowed,
+                                    int w,
+                                    int h,
+                                    CellPos p,
+                                    CellPos start,
+                                    CellPos goal) {
+    if (!allowed) return true;
+    if (p == start || p == goal) return true;
+    if (p.x < 0 || p.y < 0 || p.x >= w || p.y >= h) return false;
+    int i = ToIndex(p.x, p.y, w);
+    if (i < 0 || i >= w * h) return false;
+    return (*allowed)[static_cast<size_t>(i)] != 0u;
+}
+
+static PathResult FindFastTravelPathBfs(const Maze& maze,
+                                        const MaskGrid& mask,
+                                        CellPos start,
+                                        CellPos goal,
+                                        const std::vector<uint8_t>* allowed) {
+    PathResult res;
+    const int w = maze.Width();
+    const int h = maze.Height();
+    if (w <= 0 || h <= 0) return res;
+
+    auto idx = [&](CellPos p) { return ToIndex(p.x, p.y, w); };
+    auto isAllowed = [&](CellPos p) {
+        if (!IsFreeCell(maze, mask, p)) return false;
+        return IsAllowedFastTravelCell(allowed, w, h, p, start, goal);
+    };
+
+    if (!isAllowed(start) || !isAllowed(goal)) return res;
+    if (start == goal) {
+        res.found = true;
+        res.path = {start};
+        res.totalCost = 0;
+        return res;
+    }
+
+    std::vector<int> prev(static_cast<size_t>(w * h), -1);
+    std::vector<uint8_t> vis(static_cast<size_t>(w * h), 0u);
+    std::queue<CellPos> q;
+    q.push(start);
+    vis[static_cast<size_t>(idx(start))] = 1u;
+
+    while (!q.empty()) {
+        CellPos cur = q.front();
+        q.pop();
+        res.expandedNodes++;
+
+        if (cur == goal) {
+            res.found = true;
+            break;
+        }
+
+        for (Dir d : kDirs) {
+            CellPos nxt = maze.Step(cur, d);
+            if (!isAllowed(nxt)) continue;
+            int ni = idx(nxt);
+            if (vis[static_cast<size_t>(ni)]) continue;
+            vis[static_cast<size_t>(ni)] = 1u;
+            prev[static_cast<size_t>(ni)] = idx(cur);
+            q.push(nxt);
+        }
+    }
+
+    if (!res.found) return res;
+
+    std::vector<CellPos> path;
+    int curi = idx(goal);
+    while (curi != -1) {
+        path.push_back({curi % w, curi / w});
+        curi = prev[static_cast<size_t>(curi)];
+    }
+    std::reverse(path.begin(), path.end());
+    res.totalCost = static_cast<int>(path.size()) - 1;
+    res.path = std::move(path);
+    return res;
+}
+
+static PathResult FindFastTravelPathWeighted(const IWeightedEnvironment& env,
+                                             CellPos start,
+                                             CellPos goal,
+                                             const std::vector<uint8_t>* allowed) {
+    PathResult res;
+    const int w = env.Width();
+    const int h = env.Height();
+    if (w <= 0 || h <= 0) return res;
+
+    auto inBounds = [&](CellPos p) { return p.x >= 0 && p.y >= 0 && p.x < w && p.y < h; };
+    auto isAllowed = [&](CellPos p) {
+        if (!inBounds(p)) return false;
+        return IsAllowedFastTravelCell(allowed, w, h, p, start, goal);
+    };
+
+    if (!isAllowed(start) || !isAllowed(goal)) return res;
+    if (start == goal) {
+        res.found = true;
+        res.path = {start};
+        res.totalCost = 0;
+        return res;
+    }
+
+    const int N = w * h;
+    const int INF = std::numeric_limits<int>::max() / 4;
+    std::vector<int> dist(static_cast<size_t>(N), INF);
+    std::vector<int> prev(static_cast<size_t>(N), -1);
+    std::vector<uint8_t> closed(static_cast<size_t>(N), 0u);
+    auto idx = [&](CellPos p) { return ToIndex(p.x, p.y, w); };
+
+    struct Node {
+        int dist;
+        CellPos pos;
+    };
+    struct NodeCmp {
+        bool operator()(const Node& a, const Node& b) const noexcept {
+            return a.dist > b.dist;
+        }
+    };
+
+    dist[static_cast<size_t>(idx(start))] = 0;
+    std::priority_queue<Node, std::vector<Node>, NodeCmp> open;
+    open.push({0, start});
+
+    while (!open.empty()) {
+        Node curN = open.top();
+        open.pop();
+        CellPos cur = curN.pos;
+        int ci = idx(cur);
+        if (closed[static_cast<size_t>(ci)]) continue;
+        closed[static_cast<size_t>(ci)] = 1u;
+        res.expandedNodes++;
+
+        if (cur == goal) {
+            res.found = true;
+            break;
+        }
+
+        auto neigh = env.Neighbors(cur);
+        for (const auto& nb : neigh) {
+            if (!isAllowed(nb.pos)) continue;
+            int ni = idx(nb.pos);
+            if (closed[static_cast<size_t>(ni)]) continue;
+            int nd = dist[static_cast<size_t>(ci)] + std::max(1, nb.cost);
+            if (nd < dist[static_cast<size_t>(ni)]) {
+                dist[static_cast<size_t>(ni)] = nd;
+                prev[static_cast<size_t>(ni)] = ci;
+                open.push({nd, nb.pos});
+            }
+        }
+    }
+
+    if (!res.found) return res;
+    const int gi = idx(goal);
+    if (dist[static_cast<size_t>(gi)] >= INF) return res;
+    res.totalCost = dist[static_cast<size_t>(gi)];
+    std::vector<CellPos> path;
+    int curi = gi;
+    while (curi != -1) {
+        path.push_back({curi % w, curi / w});
+        curi = prev[static_cast<size_t>(curi)];
+    }
+    std::reverse(path.begin(), path.end());
+    res.path = std::move(path);
+    return res;
+}
+
 static uint64_t EdgeKey(int a, int b) {
     uint64_t lo = static_cast<uint64_t>(std::min(a, b));
     uint64_t hi = static_cast<uint64_t>(std::max(a, b));
@@ -524,7 +690,7 @@ void Simulation::GenerateMaze() {
 
     UpdateMazeMetrics();
     m_foodSeed = m_cfg.randomSeed ? RNG().NextU32() : (m_cfg.seed ^ 0x9e3779b9u);
-    ResetWorldState();
+    ResetWorldState(true);
 
     m_envFull.BindMaze(&m_maze);
     m_envPartial.BindMaze(&m_maze);
@@ -594,7 +760,7 @@ void Simulation::BuildAgent() {
     }
 }
 
-void Simulation::ResetAgent() {
+void Simulation::ResetAgent(bool resetFood) {
     m_running = false;
     m_paused = false;
     m_totalTicks = 0;
@@ -602,9 +768,12 @@ void Simulation::ResetAgent() {
     m_runId.clear();
     m_runLogged = false;
     m_replayTrace.clear();
+    m_fastTravelActive = false;
+    m_fastTravelPath.clear();
+    m_fastTravelIndex = 0;
     m_envFull.SetWeightedMode(m_cfg.weightedMode);
     m_envPartial.SetWeightedMode(m_cfg.weightedMode);
-    ResetWorldState();
+    ResetWorldState(resetFood);
     BuildAgent();
 }
 
@@ -614,6 +783,9 @@ void Simulation::Start() {
     m_running = true;
     m_paused = false;
     m_totalTicks = 0;
+    m_fastTravelActive = false;
+    m_fastTravelPath.clear();
+    m_fastTravelIndex = 0;
 
     m_agent->Reset(m_start, m_exit);
     m_agent->Start();
@@ -631,6 +803,9 @@ void Simulation::PauseToggle() {
 }
 
 void Simulation::StepOnce() {
+    if (m_agent) {
+        if (m_agent->Position() == m_exit && m_agent->Status() != AgentStatus::Running) return;
+    }
     if (!m_running) {
         // allow single-step by auto-starting
         Start();
@@ -660,7 +835,30 @@ void Simulation::TickMany(int ticks) {
 
         auto t0 = std::chrono::steady_clock::now();
         CellPos prevPos = m_agent->Position();
-        m_agent->Tick();
+        if (m_fastTravelActive) {
+            auto* man = dynamic_cast<ManualAgent*>(m_agent.get());
+            if (!man || m_fastTravelIndex >= m_fastTravelPath.size()) {
+                m_fastTravelActive = false;
+                m_fastTravelPath.clear();
+                m_fastTravelIndex = 0;
+            } else {
+                bool moved = man->StepFastTravel(m_fastTravelPath[m_fastTravelIndex]);
+                if (moved) {
+                    m_fastTravelIndex++;
+                } else {
+                    m_fastTravelActive = false;
+                    m_fastTravelPath.clear();
+                    m_fastTravelIndex = 0;
+                }
+                if (m_fastTravelIndex >= m_fastTravelPath.size()) {
+                    m_fastTravelActive = false;
+                    m_fastTravelPath.clear();
+                    m_fastTravelIndex = 0;
+                }
+            }
+        } else {
+            m_agent->Tick();
+        }
         CellPos newPos = m_agent->Position();
         auto t1 = std::chrono::steady_clock::now();
         long long tickMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
@@ -712,18 +910,22 @@ void Simulation::TickMany(int ticks) {
     }
 }
 
-void Simulation::ResetWorldState() {
-    m_worldState.Resize(m_cfg.width, m_cfg.height);
-    m_worldState.ClearFood();
+void Simulation::ResetWorldState(bool resetFood) {
+    if (resetFood) {
+        m_worldState.Resize(m_cfg.width, m_cfg.height);
+        m_worldState.ClearFood();
+    }
     if (!m_cfg.energyMode) {
         m_worldState.ResetEnergy(1000000);
         return;
     }
     m_worldState.ResetEnergy(m_cfg.energyStart);
-    RNG rng(m_foodSeed);
-    m_worldState.PlaceFoodRandom(m_cfg.foodCount, m_cfg.foodEnergy, m_maze,
-                                 m_mask.Enabled() ? &m_mask : nullptr,
-                                 rng, m_start, m_exit);
+    if (resetFood) {
+        RNG rng(m_foodSeed);
+        m_worldState.PlaceFoodRandom(m_cfg.foodCount, m_cfg.foodEnergy, m_maze,
+                                     m_mask.Enabled() ? &m_mask : nullptr,
+                                     rng, m_start, m_exit);
+    }
 }
 
 void Simulation::UpdateMazeMetrics() {
@@ -736,6 +938,9 @@ void Simulation::FinishIfNeeded() {
 
     m_running = false;
     m_paused = false;
+    m_fastTravelActive = false;
+    m_fastTravelPath.clear();
+    m_fastTravelIndex = 0;
 
     // compute shortest path overlay when the agent succeeds
     if (m_agent->Status() == AgentStatus::Success) {
@@ -842,9 +1047,85 @@ bool Simulation::SaveSnapshotToLeaderboard() {
 
 void Simulation::ManualRightClick(CellPos target) {
     if (!m_agent) return;
-    // Only manual supports it; safe cast
-    if (auto* man = dynamic_cast<ManualAgent*>(m_agent.get())) {
-        man->OnRightClick(target);
+    auto* man = dynamic_cast<ManualAgent*>(m_agent.get());
+    if (!man) return;
+    if (m_agent->Status() != AgentStatus::Running) return;
+    if (m_fastTravelActive) return;
+
+    const int w = m_maze.Width();
+    const int h = m_maze.Height();
+    if (target.x < 0 || target.y < 0 || target.x >= w || target.y >= h) return;
+
+    const auto& visited = m_agent->VisitedMask();
+    bool targetVisited = false;
+    if (!visited.empty() && visited.size() == static_cast<size_t>(w * h)) {
+        int ti = ToIndex(target.x, target.y, w);
+        if (ti >= 0 && ti < w * h) {
+            targetVisited = visited[static_cast<size_t>(ti)] != 0u;
+        }
+    }
+
+    if (targetVisited) {
+        const std::vector<uint8_t>* allowed = (!visited.empty() && visited.size() == static_cast<size_t>(w * h))
+            ? &visited
+            : nullptr;
+        PathResult r;
+        CellPos start = m_agent->Position();
+        if (m_cfg.weightedMode) {
+            const IPartialEnvironment* baseEnv =
+                (m_cfg.visibility == VisibilityMode::Partial)
+                ? static_cast<const IPartialEnvironment*>(&m_envPartial)
+                : static_cast<const IPartialEnvironment*>(&m_envFull);
+            WeightedEnvironmentAdapter env(baseEnv);
+            env.SetRevealPolicy(WeightedEnvironmentAdapter::RevealPolicy::Full);
+            r = FindFastTravelPathWeighted(env, start, target, allowed);
+        } else {
+            r = FindFastTravelPathBfs(m_maze, m_mask, start, target, allowed);
+        }
+
+        if (!r.found || r.path.size() <= 1) return;
+
+        m_fastTravelPath = std::move(r.path);
+        if (!m_fastTravelPath.empty() && m_fastTravelPath.front() == start) {
+            m_fastTravelPath.erase(m_fastTravelPath.begin());
+        }
+        if (m_fastTravelPath.empty()) return;
+
+        m_fastTravelIndex = 0;
+        m_fastTravelActive = true;
+        man->ClearPath();
+        man->MarkPlanStartExternal();
+        return;
+    }
+
+    man->OnRightClick(target);
+}
+
+bool Simulation::ToggleFoodAt(CellPos target, int foodEnergy, bool removeOnly, int maxFoodCount) {
+    if (!m_cfg.energyMode) return false;
+    if (!IsFreeCell(m_maze, m_mask, target)) return false;
+    if (target == m_start || target == m_exit) return false;
+
+    if (removeOnly) {
+        return m_worldState.RemoveFood(target);
+    }
+    if (m_worldState.HasFood(target)) {
+        return m_worldState.RemoveFood(target);
+    }
+    if (foodEnergy <= 0) return false;
+    if (maxFoodCount >= 0 && m_worldState.FoodCount() >= maxFoodCount) return false;
+    return m_worldState.SetFood(target, foodEnergy);
+}
+
+void Simulation::ApplyFoodCells(const std::vector<FoodCell>& cells) {
+    if (!m_cfg.energyMode) return;
+    m_worldState.Resize(m_cfg.width, m_cfg.height);
+    m_worldState.ClearFood();
+    for (const auto& cell : cells) {
+        if (cell.value <= 0) continue;
+        if (!IsFreeCell(m_maze, m_mask, cell.pos)) continue;
+        if (cell.pos == m_start || cell.pos == m_exit) continue;
+        m_worldState.SetFood(cell.pos, cell.value);
     }
 }
 

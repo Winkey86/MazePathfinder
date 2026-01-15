@@ -34,6 +34,27 @@ void WorldState::ClearFood() {
     m_foodCount = 0;
 }
 
+bool WorldState::SetFood(CellPos p, int value) {
+    if (value <= 0) return false;
+    if (p.x < 0 || p.y < 0 || p.x >= m_w || p.y >= m_h) return false;
+    size_t i = static_cast<size_t>(ToIndex(p.x, p.y, m_w));
+    bool had = m_food[i] > 0;
+    m_food[i] = value;
+    if (!had) m_foodCount++;
+    return true;
+}
+
+bool WorldState::RemoveFood(CellPos p) {
+    if (p.x < 0 || p.y < 0 || p.x >= m_w || p.y >= m_h) return false;
+    size_t i = static_cast<size_t>(ToIndex(p.x, p.y, m_w));
+    if (m_food[i] > 0) {
+        m_food[i] = 0;
+        m_foodCount = std::max(0, m_foodCount - 1);
+        return true;
+    }
+    return false;
+}
+
 bool WorldState::HasFood(CellPos p) const noexcept {
     if (p.x < 0 || p.y < 0 || p.x >= m_w || p.y >= m_h) return false;
     return m_food[static_cast<size_t>(ToIndex(p.x, p.y, m_w))] > 0;
@@ -66,6 +87,28 @@ std::vector<CellPos> WorldState::FoodPositions() const {
         }
     }
     return out;
+}
+
+std::vector<FoodCell> WorldState::FoodCells() const {
+    std::vector<FoodCell> out;
+    out.reserve(static_cast<size_t>(m_foodCount));
+    for (int y = 0; y < m_h; ++y) {
+        for (int x = 0; x < m_w; ++x) {
+            int value = m_food[static_cast<size_t>(ToIndex(x, y, m_w))];
+            if (value > 0) {
+                out.push_back({{x, y}, value});
+            }
+        }
+    }
+    return out;
+}
+
+void WorldState::SetFoodCells(const std::vector<FoodCell>& cells) {
+    ClearFood();
+    for (const auto& cell : cells) {
+        if (cell.value <= 0) continue;
+        SetFood(cell.pos, cell.value);
+    }
 }
 
 void WorldState::PlaceFoodRandom(int count,

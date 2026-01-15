@@ -118,7 +118,7 @@ public:
     void SetTicksPerFrame(int t);
 
     void GenerateMaze();
-    void ResetAgent();
+    void ResetAgent(bool resetFood = true);
     void Start();
     void PauseToggle();
     void StepOnce();
@@ -137,6 +137,8 @@ public:
 
     // For UI: manual click
     void ManualRightClick(CellPos target);
+    bool ToggleFoodAt(CellPos target, int foodEnergy, bool removeOnly, int maxFoodCount = -1);
+    void ApplyFoodCells(const std::vector<FoodCell>& cells);
 
     const IAgent* ActiveAgent() const noexcept { return m_agent.get(); }
     IAgent* ActiveAgent() noexcept { return m_agent.get(); }
@@ -152,7 +154,7 @@ private:
     LeaderboardEntry MakeLeaderboardEntry() const;
     void BuildAgent();
     void FinishIfNeeded();
-    void ResetWorldState();
+    void ResetWorldState(bool resetFood);
     void UpdateMazeMetrics();
 
 private:
@@ -190,6 +192,11 @@ private:
 
     // shortest path overlay (mask of tiles)
     std::vector<uint8_t> m_shortestPathMask;
+
+    // manual fast-travel path (manual agent only)
+    bool m_fastTravelActive{false};
+    std::vector<CellPos> m_fastTravelPath;
+    size_t m_fastTravelIndex{0};
 
     // duration accounting (logic-only)
     std::chrono::steady_clock::time_point m_runStart;

@@ -47,6 +47,37 @@ namespace ml {
         MarkPlanStart();
     }
 
+    void ManualAgent::ClearPath() {
+        m_path.clear();
+    }
+
+    void ManualAgent::MarkPlanStartExternal() {
+        MarkPlanStart();
+    }
+
+    bool ManualAgent::StepFastTravel(CellPos next) {
+        if (!m_env) return false;
+        if (m_metrics.status != AgentStatus::Running) return false;
+
+        MarkVisited(m_pos);
+
+        Dir dir = Dir::N;
+        if (next.x == m_pos.x + 1 && next.y == m_pos.y) dir = Dir::E;
+        else if (next.x == m_pos.x - 1 && next.y == m_pos.y) dir = Dir::W;
+        else if (next.x == m_pos.x && next.y == m_pos.y + 1) dir = Dir::S;
+        else if (next.x == m_pos.x && next.y == m_pos.y - 1) dir = Dir::N;
+        else {
+            return false;
+        }
+
+        CellPos moved{};
+        if (m_env->TryMove(m_pos, dir, moved)) {
+            MoveTo(moved);
+            return true;
+        }
+        return false;
+    }
+
     void ManualAgent::Tick() {
         if (!m_env) return;
         if (m_metrics.status != AgentStatus::Running) return;

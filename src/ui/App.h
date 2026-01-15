@@ -31,7 +31,9 @@ private:
     void RefreshPresetSelector();
     std::string SelectedPresetPath() const;
     bool SavePresetToPath(const std::string& path, const SimConfig& cfg) const;
-    bool LoadPresetFromPath(const std::string& path, SimConfig& cfg) const;
+    bool LoadPresetFromPath(const std::string& path,
+                            SimConfig& cfg,
+                            std::vector<FoodCell>& outFood) const;
     void RefreshLeaderboardCache();
     int FindLeaderboardColumn(const std::string& name) const;
     void OpenStatsWindow();
@@ -71,6 +73,7 @@ private:
     StepperInt m_energyStartStep;
     StepperInt m_foodCountStep;
     StepperInt m_foodEnergyStep;
+    Toggle m_foodEditMode;
 
     CycleSelector m_genSel;
     CycleSelector m_visSel;
@@ -152,6 +155,9 @@ private:
     size_t m_replayVisitedIndex{0};
     std::vector<uint8_t> m_replayVisited;
     bool m_prevSimRunning{false};
+    std::vector<FoodCell> m_foodBaseline;
+    bool m_foodBaselineSet{false};
+    std::vector<FoodCell> m_presetFood;
 
     // camera
     bool m_panning{false};
